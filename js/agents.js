@@ -19,7 +19,7 @@ async function loadAgents(){
       <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">
         ${a.status==='connected'
           ?`<button class="btn" style="flex:1;justify-content:center;font-size:12px;color:var(--red)" onclick="disconnectAgent('${a.id}')"><i class="ti ti-unlink"></i>Desconectar</button>`
-          :`<button class="btn primary" style="flex:1;justify-content:center;font-size:12px" onclick="showQR('${a.id}')"><i class="ti ti-qrcode"></i>Conectar WhatsApp</button>`
+          :`<button id="connect-btn-${a.id}" class="btn primary" style="flex:1;justify-content:center;font-size:12px" onclick="showQR('${a.id}')"><i class="ti ti-qrcode"></i>Conectar WhatsApp</button>`
         }
         <button class="btn" style="flex:1;justify-content:center;font-size:12px" onclick="checkStatus('${a.id}')"><i class="ti ti-refresh"></i>Verificar</button>
         <button class="btn" style="font-size:12px;color:var(--red);padding:6px 10px" onclick="deleteAgent('${a.id}')"><i class="ti ti-trash"></i></button>
@@ -38,11 +38,32 @@ async function addAgent(){
   loadAgents();
 }
 
+// Un solo polling de estado por agente (evita duplicados si el usuario
+// hace clic varias veces en "Conectar WhatsApp")
+const qrStatusPolls = {};
+
+function stopQrStatusPoll(agentId){
+  if (qrStatusPolls[agentId]) { clearInterval(qrStatusPolls[agentId]); delete qrStatusPolls[agentId]; }
+}
+
 async function showQR(agentId){
   const qrDiv=document.getElementById('qr-'+agentId);
+  const btn=document.getElementById('connect-btn-'+agentId);
+
+  // Si ya hay un polling de status corriendo de un intento anterior, lo detenemos
+  stopQrStatusPoll(agentId);
+
+  if (btn) { btn.disabled = true; btn.style.opacity = '0.6'; btn.style.pointerEvents = 'none'; }
   qrDiv.innerHTML=`<div style="text-align:center;padding:16px;color:var(--text2);font-size:13px"><i class="ti ti-loader-2" style="font-size:24px"></i><br>Generando QR code...</div>`;
   try {
-    const data=await api('/api/agents/'+agentId+'/qrcode');
+    const res = await fetch(`${API}/api/agents/${agentId}/qrcode`, { headers: {'Authorization':`Bearer ${TOKEN}`} });
+    if (res.status === 401) { doLogout(); return; }
+    if (res.status === 409) {
+      qrDiv.innerHTML=`<div style="font-size:13px;color:var(--text2);padding:10px;text-align:center">Ya se está generando un QR para este agente. Espera unos segundos y vuelve a intentar.</div>`;
+      return;
+    }
+    const data = await res.json();
+
     if(data?.base64){
       qrDiv.innerHTML=`
         <div style="text-align:center;padding:12px;background:#f9fafb;border-radius:8px;margin:10px 0">
@@ -51,15 +72,15 @@ async function showQR(agentId){
         </div>`;
       // Auto-verificar cada 5 segundos hasta conectar
       let tries = 0;
-      const interval = setInterval(async () => {
+      qrStatusPolls[agentId] = setInterval(async () => {
         tries++;
         const st = await api('/api/agents/'+agentId+'/status');
         if(st?.status==='connected'){
-          clearInterval(interval);
+          stopQrStatusPoll(agentId);
           showToast('✅ WhatsApp conectado exitosamente!');
           loadAgents();
         }
-        if(tries >= 12) clearInterval(interval); // parar después de 1 minuto
+        if(tries >= 12) stopQrStatusPoll(agentId); // parar después de 1 minuto
       }, 5000);
     } else if(data?.code){
       qrDiv.innerHTML=`
@@ -67,11 +88,16 @@ async function showQR(agentId){
           <div style="font-size:11px;font-family:monospace;word-break:break-all;background:#fff;padding:8px;border-radius:6px;border:1px solid var(--border)">${data.code}</div>
           <div style="font-size:12px;color:var(--text2);margin-top:6px">Copia este código en WhatsApp → Vincular dispositivo</div>
         </div>`;
+    } else if (res.status === 202) {
+      // El backend ya reutiliza la misma instancia, así que reintentar es rápido
+      qrDiv.innerHTML=`<div style="font-size:13px;color:var(--text2);padding:10px;text-align:center">El QR aún se está generando. Presiona "Conectar WhatsApp" de nuevo en unos segundos.</div>`;
     } else {
-      qrDiv.innerHTML=`<div style="font-size:13px;color:var(--text2);padding:10px;text-align:center">Generando QR... presiona Verificar cuando hayas escaneado.</div>`;
+      qrDiv.innerHTML=`<div style="font-size:13px;color:var(--red);padding:10px;text-align:center">${data?.error || 'No se pudo generar el QR. Intenta de nuevo.'}</div>`;
     }
   } catch(e) {
     qrDiv.innerHTML=`<div style="font-size:13px;color:var(--red);padding:10px">Error al obtener QR. Intenta de nuevo.</div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.style.pointerEvents = 'auto'; }
   }
 }
 
